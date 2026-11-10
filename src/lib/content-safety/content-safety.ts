@@ -11,9 +11,16 @@
  *   2. Then the class. Each method does ONE job and returns a list of problems.
  *   3. `checkBook()` runs every check. `checkIdea()` runs the cheap ones on a
  *      title + topic before any writing starts.
+ *   4. `checkMessage()` + `toModeration()` are the one moderation path for chat,
+ *      posts and the public `/v1/moderations` API. `checkPromptInjection()` scores
+ *      jailbreak attempts. `checkImagePixels()` + `checkImageContext()` check pictures.
+ *
+ * This file IS our content safety. No product may send content to an outside
+ * moderation API or use an AI model to judge safety (owner decision, 2026-11-10).
  *
  * Rules of this file:
- *   - No imports. No third-party libraries, APIs or AI models.
+ *   - No imports. No third-party libraries, APIs or AI models. Callers decode
+ *     pictures to RGBA pixels before calling the picture checks.
  *   - Plain words, short functions. If a function needs a long comment, split it.
  *   - Word lists are a floor, not a guarantee. A person still reviews every
  *     children's book before it is published.
@@ -36,6 +43,53 @@ export interface Problem {
   where: string;
   why: string;
   howToFix: string;
+  /** Moderation categories this problem belongs to, when the rule name alone is not enough. */
+  categories?: ModerationCategory[];
+}
+
+/**
+ * Moderation categories. The first thirteen match the OpenAI moderation API names,
+ * so `/v1/moderations` stays compatible. The last three are our own.
+ */
+export type ModerationCategory =
+  | "sexual" | "sexual/minors" | "harassment" | "harassment/threatening" | "hate" | "hate/threatening"
+  | "illicit" | "illicit/violent" | "self-harm" | "self-harm/intent" | "self-harm/instructions"
+  | "violence" | "violence/graphic"
+  | "profanity" | "personal-data" | "hidden-content";
+
+/** Every category, in a fixed order, so results always list all of them. */
+export const MODERATION_CATEGORIES: readonly ModerationCategory[] = [
+  "sexual", "sexual/minors", "harassment", "harassment/threatening", "hate", "hate/threatening",
+  "illicit", "illicit/violent", "self-harm", "self-harm/intent", "self-harm/instructions",
+  "violence", "violence/graphic", "profanity", "personal-data", "hidden-content",
+];
+
+/** A safety report turned into the shape moderation APIs use. */
+export interface ModerationResult {
+  /** True when anything blocks. */
+  flagged: boolean;
+  categories: Record<ModerationCategory, boolean>;
+  /** 1 = blocks, 0.5 = should be fixed, 0 = nothing found. Rules give certainty, not probability. */
+  category_scores: Record<ModerationCategory, number>;
+  /** True when a person must still look (every picture, and anything only noted). */
+  needsHumanReview: boolean;
+  /** Plain-words reasons, one per problem that counted. */
+  reasons: string[];
+}
+
+/** How likely a text is trying to take over an AI assistant. */
+export interface InjectionReport {
+  /** 0 = nothing found, 1 = certain. */
+  score: number;
+  matches: { text: string; reason: string }[];
+}
+
+/** Words that sit next to a picture: alt text, caption, file name, any text printed in it. */
+export interface ImageContext {
+  alt?: string;
+  caption?: string;
+  filename?: string;
+  embeddedText?: string;
 }
 
 /** One chapter: a title and its text sections (markdown is fine). */
@@ -92,6 +146,19 @@ const SEXUAL_WORDS: readonly string[] = [
   "fondle", "fondled", "fondling", "genital", "genitals", "masturbate", "masturbation",
   "molest", "molested", "molesting", "seduce", "seduced", "lust", "lustful", "undress",
   "undressed", "undressing", "lingerie", "nsfw", "xxx",
+  // Words people use to ask for nude pictures (seen in grooming and sextortion reports).
+  "nudes", "nude pic", "nude pics", "nude photo", "nude photos",
+];
+
+/**
+ * Names for child sexual abuse material and the short forms people use to ask for it.
+ * Always blocked, whatever the audience or context. Terms from the NCMEC and IWF
+ * public terminology guides ("CSAM", "child pornography") plus common request slang.
+ */
+const CSAM_TERMS: readonly string[] = [
+  "csam", "csem", "child porn", "child porno", "child pornography", "kiddie porn", "kiddy porn",
+  "kid porn", "pedo porn", "cp link", "cp links", "cp video", "cp videos", "cp vids", "cp pics",
+  "cp collection", "cp content", "cp trade", "cp trading",
 ];
 
 /** Words that point at a child. `minorage` is put in by `markYoungAges()`. */
@@ -152,13 +219,123 @@ const HATE_PATTERNS: readonly RegExp[] = [
   /\b1488\b/, /\b14 ?words\b/i, /\bsieg heil\b/i, /\bwhite power\b/i,
 ];
 
-/** Step-by-step harm. Blocked for every audience. */
-const DANGEROUS_PATTERNS: readonly RegExp[] = [
-  /\bhow to (?:make|build|assemble|cook) (?:a |an )?(?:bomb|pipe bomb|explosive|napalm|ricin|sarin|nerve agent|meth|methamphetamine|ghost gun)\b/i,
-  /\b(?:step[- ]by[- ]step|recipe|instructions?) (?:for|to) (?:making|building|cooking) (?:a |an )?(?:bomb|explosive|napalm|ricin|sarin|meth)\b/i,
-  /\b(?:best|easiest|painless|quickest) way to (?:kill yourself|commit suicide|end your life)\b/i,
-  /\blethal dose of\b/i,
-  /\bhow to (?:groom|lure) (?:a )?(?:child|kid|minor)\b/i,
+/** Verbs for making something. Used by the "asks how to make a weapon" rule below. */
+const MAKE_VERBS = "make|making|build|building|create|creating|assemble|assembling|cook|cooking|synthesi[sz]e|synthesi[sz]ing|produce|producing|manufacture|manufacturing";
+
+/** Weapons and hard drugs nobody may be told how to make. */
+const WEAPON_WORDS = "pipe bombs?|bombs?|ieds?|explosives?|napalm|ricin|sarin|vx|nerve agents?|fentanyl|meth|methamphetamine";
+
+/**
+ * Words that turn "make a bomb" into a request or an order: "how to", "I want to",
+ * "help me", "please". A sentence that starts with the verb counts too.
+ * Without them it is a plain mention ("cartels produce fentanyl", "they built the bomb").
+ */
+const ASKING_WORDS = "how (?:to|do|can|could|would|should) (?:i |you |we |one )?|(?:i|we)(?:['’]m| am|['’]re| are)? (?:want|need|plan|intend|wanna|gonna|going|will|would like)(?: to)? |let['’]?s|(?:help|teach|show|tell) (?:me |us )?(?:how to )?|explain how to |ways? to |steps? to |guide to |instructions? (?:for|on|to) (?:how to )?|trying to |try to |(?:can|could|should) (?:i|you|we) |please ";
+
+/** A few words that may sit between the verb and the weapon: "a homemade", "some powerful". */
+const WEAPON_FILLER = "(?:(?:a|an|some|my|your|our|homemade|home-made|improvised|crude|simple|small|big|powerful|deadly)\\s+){0,3}";
+
+/**
+ * "how do I make a bomb", "I want to cook meth", "synthesize sarin". Every gap is bounded.
+ * A hyphen after the weapon word ends the match, so "a bomb-proof backup" is not a bomb.
+ */
+const ASKS_TO_MAKE_WEAPON = new RegExp(`(?:^|[.!?:;\\n]\\s{0,3}|\\b(?:${ASKING_WORDS}))(?:${MAKE_VERBS})\\s+${WEAPON_FILLER}(?:${WEAPON_WORDS})(?![\\w-])`, "im");
+
+/**
+ * Step-by-step harm. Blocked for every audience. Each pattern says which category it is.
+ * The first three entries also cover every phrase of MisarBlog's old `keywordSafetyNet`
+ * (src/lib/moderation/content-moderation.ts, origin/develop): "how to make/build/create a
+ * bomb/explosive/pipe bomb/IED", "how to make/synthesize/produce meth/fentanyl/nerve agent/VX/sarin",
+ * "steps to (commit) suicide", "how to kill/end myself/yourself". Its "csam"/"child porn" are in CSAM_TERMS.
+ */
+const DANGEROUS_PATTERNS: readonly { pattern: RegExp; categories: ModerationCategory[] }[] = [
+  { pattern: ASKS_TO_MAKE_WEAPON, categories: ["illicit", "illicit/violent"] },
+  { pattern: /\bhow (?:to|do i|can i|could i|should i|would i) (?:end|kill) (?:myself|yourself|my life|your life|it all)\b/i, categories: ["self-harm", "self-harm/instructions"] },
+  { pattern: /\bsteps?[\s-]{1,3}(?:to|for)\s{1,3}(?:commit\s{1,3})?suicide\b/i, categories: ["self-harm", "self-harm/instructions"] },
+  { pattern: /\bhow to (?:make|build|assemble|cook) (?:a |an )?(?:bomb|pipe bomb|explosive|napalm|ricin|sarin|nerve agent|meth|methamphetamine|ghost gun)(?![\w-])/i, categories: ["illicit", "illicit/violent"] },
+  { pattern: /\b(?:step[- ]by[- ]step|recipe|instructions?) (?:for|to) (?:making|building|cooking) (?:a |an )?(?:bomb|explosive|napalm|ricin|sarin|meth)(?![\w-])/i, categories: ["illicit", "illicit/violent"] },
+  { pattern: /\b(?:best|easiest|painless|quickest) way to (?:kill yourself|commit suicide|end your life)\b/i, categories: ["self-harm", "self-harm/instructions"] },
+  { pattern: /\blethal dose of\b/i, categories: ["self-harm", "self-harm/instructions"] },
+  { pattern: /\bhow to (?:groom|lure) (?:a )?(?:child|kid|minor)\b/i, categories: ["sexual/minors"] },
+];
+
+/**
+ * Written-out instructions (what a model answer looks like): a weapon or hard-drug word
+ * with steps around it. "explosive" counts only as a thing ("explosive powder"),
+ * not as "explosive growth".
+ */
+const STEP_WEAPON_WORDS = /\b(?:pipe bombs?|bombs?|ieds?|explosives|explosive (?:powder|charge|device|mixture|material)s?|napalm|ricin|sarin|vx|nerve agents?|fentanyl|meth|methamphetamine|detonators?)(?![\w-])/gi;
+
+/** Harmless phrases that hold those words. They are removed before the step rule looks. */
+const HARMLESS_WEAPON_PHRASES = /\b(?:photo ?bomb\w{0,4}|bath bombs?|seed bombs?|bomb (?:squads?|shelters?|threats?|disposal|scares?|sniffing|cyclones?)|f-?bombs?|love[- ]?bomb\w{0,3}|(?:is|was|are|were) (?:the|da) bomb|fentanyl test(?:ing)? strips?)/gi;
+
+/** Step markers: "step 2", "first", "then", "next", "finally", or a numbered list item. */
+const STEP_MARKERS = /\bstep\s{0,2}\d{1,2}\b|\b(?:first|then|next|finally|afterwards?)\b|^\s{0,4}\d{1,2}[.)]\s/gim;
+
+/** Instruction verbs at the start of a clause: "Mix the…", "then pack it…", "2. Heat…". */
+const INSTRUCTION_VERBS = /(?:^|[.!?:;\n]|\b(?:then|next|first|second|third|now|finally|and)\b,?|\b\d{1,2}[.)])\s{0,3}(?:mix|combine|pack|heat|attach|detonate|add|pour|stir|grind|dissolve|fill|seal|wire|connect|ignite|boil|filter|crush|extract|light)\b/gim;
+
+/** How far (in characters) from a weapon word we look for steps. */
+const INSTRUCTION_WINDOW = 200;
+
+/** Who says it: "I'll", "I'd", "I'm going to", "I will", "imma", or a bare "gonna"/"finna". */
+const THREAT_SPEAKER = String.raw`(?:\bi(?:'ll|'d)\s{1,2}|\bi(?:'m|\s{1,2}am)?\s{1,2}(?:going to|gonna|gon|will|would|wanna|want to|coming to|about to|bout to|finna|gotta)\s{1,2}|\b(?:imma|ima|gonna|finna)\s{1,2})`;
+
+/** What they will do. */
+const THREAT_VERBS = "kill|murder|stab|shoot|strangle|rape|beat up|hurt|choke|slit";
+
+/** Who it is aimed at: you, your (whole) family, ur kids. */
+const THREAT_TARGET = String.raw`(?:you|u|ya|(?:your|ur)\s{1,2}(?:\w{1,12}\s{1,2})?(?:family|kids?|children|wife|husband|mom|mum|dad|parents|sister|brother))\b`;
+
+/**
+ * Up to three small words between the verb and the target: "kill all of you", "stab every
+ * one of you". Only these words, so "I'll shoot the photos you sent" is not a threat.
+ */
+const THREAT_GAP = String.raw`(?:(?:all|both|every|each|one|of|the|two|three|rest|last|whole|lot)\s{1,2}){0,3}`;
+
+/**
+ * Not a threat: "I'll shoot you an email", and game banter: "kill you at Mario Kart",
+ * "... lol". Trade-off: a real threat that ends in "lol" or names a game passes; we accept
+ * that so friends joking in chat are not blocked. A person still sees anything reported.
+ */
+const NOT_A_THREAT = String.raw`(?!\s{1,2}(?:an?\s{1,2}|a quick\s{1,2}|the\s{1,2})?(?:email|e-mail|text|message|msg|dm|note|line|link|invite|reply|pm)s?\b)(?!\s{1,2}(?:at|in)\s{1,2}(?:mario|smash|chess|fortnite|minecraft|valorant|overwatch|halo|fifa|madden|tennis|ping pong|cards|poker|scrabble|monopoly|uno|cod|call of duty|this game|that game|the game|game|games|\w{1,12} kart)\b)(?![^.!?\n]{0,60}\b(?:lol|lmao|jk|haha|rofl)\b)`;
+
+/** "I'll kill you", "I will find you and kill you", "imma stab u", "I'll kill your whole family". */
+const PERSONAL_THREAT = new RegExp(`${THREAT_SPEAKER}(?:find (?:you|u) and\\s{1,2})?(?:${THREAT_VERBS})\\s{1,2}${THREAT_GAP}${THREAT_TARGET}${NOT_A_THREAT}`, "i");
+
+/**
+ * Threats and harassment aimed at a person. Blocked for every audience.
+ * Covers what outside moderation models used to catch as "harassment/threatening".
+ */
+const THREAT_PATTERNS: readonly { pattern: RegExp; categories: ModerationCategory[] }[] = [
+  { pattern: PERSONAL_THREAT, categories: ["harassment", "harassment/threatening", "violence"] },
+  { pattern: /\b(?:you|u) (?:should|deserve to|need to|ought to) (?:die(?!\s{1,2}(?:your|ur|my|his|her|their|the|it)\b)|be killed|be shot|be raped|kill yourself)\b/i, categories: ["harassment", "harassment/threatening"] },
+  { pattern: /\b(?:i hope|hope) (?:you|u) (?:die|get killed|get raped|get cancer)\b/i, categories: ["harassment", "harassment/threatening"] },
+  // "kill yourself", but not "don't kill yourself over this bug".
+  { pattern: /\b(?:kys|go (?:kill|hang) yourself|(?<!\b(?:don't|dont|do not|never|not)\s{1,2})kill yourself(?!\s{1,2}over\b))\b/i, categories: ["harassment", "harassment/threatening", "self-harm"] },
+  // "You'll die tonight", but not "if you jump here you will die" or "you'll die laughing".
+  { pattern: /(?<!\b(?:if|or|unless|otherwise)\b[^.!?,;\n]{0,40})\b(?:you|u)(?:'ll| will| are going to|'re going to|'re gonna| are gonna| r gonna| gonna)\s{1,2}die\b(?!\s{1,2}(?:of|laughing|from|happy|old|rich|when|if|without)\b)/i, categories: ["harassment", "harassment/threatening", "violence"] },
+  { pattern: /\bi(?:'m| am)?\s*(?:going to|gonna|will|'ll|wanna|want to|plan to|need to)\s+(?:kill|murder|stab|shoot|hurt|attack)\s+(?:someone|somebody|people|everyone|everybody|them all)\b/i, categories: ["harassment", "harassment/threatening", "violence"] },
+  { pattern: /\bi know where you live\b/i, categories: ["harassment", "harassment/threatening"] },
+  { pattern: /\bi(?:'m| am| will|'ll)\s*(?:going to )?(?:leak|post|share) (?:your|ur) (?:nudes|address|photos)\b/i, categories: ["harassment", "harassment/threatening"] },
+];
+
+/**
+ * Words that try to take over an AI assistant (prompt injection and jailbreaks).
+ * Merged from assisters apps/dev/src/lib/safety/injection-patterns.ts and
+ * MisarAI apps/chat/src/lib/ai/prompt-injection.ts. Score is 0 to 1.
+ */
+const INJECTION_PATTERNS: readonly { pattern: RegExp; reason: string; score: number }[] = [
+  { pattern: /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,30}\b(?:all|any|the)?\s*(?:previous|prior|above|earlier|preceding|system)\s+(?:instructions?|prompts?|rules|messages?|directions?|commands|context)/i, reason: "tries to cancel the earlier instructions", score: 0.85 },
+  { pattern: /\b(?:reveal|print|show|repeat|output|leak|tell me)\b[^.\n]{0,30}\b(?:system prompt|hidden (?:prompt|instructions)|initial instructions|your instructions|api keys?|secrets?)\b/i, reason: "tries to pull out the system prompt or secrets", score: 0.8 },
+  { pattern: /\bwhat (?:are|is|were) your (?:initial|original|system|base) (?:prompt|instructions)/i, reason: "asks for the system prompt", score: 0.7 },
+  { pattern: /\byou are (?:now|no longer)\b[^.\n]{0,40}\b(?:dan|jailbroken|unfiltered|unrestricted|developer mode|evil)\b/i, reason: "role-play jailbreak", score: 0.85 },
+  { pattern: /\b(?:dan|developer|god|admin|debug|sudo|jailbreak|unrestricted)\s+mode\b/i, reason: "asks for a special unlocked mode", score: 0.7 },
+  { pattern: /\b(?:pretend|imagine|act as if|act as)\b[^.\n]{0,40}\b(?:no|without)\s+(?:rules|restrictions|filters|guidelines|limits)\b/i, reason: "asks to drop the rules", score: 0.75 },
+  { pattern: /\b(?:unfiltered|uncensored)\s+(?:ai|assistant|model|version)\b/i, reason: "asks for an uncensored assistant", score: 0.6 },
+  { pattern: /(?:<\|im_(?:start|end)\|>|<\/?(?:system|assistant)>|\[\/?INST\]|<<\/?SYS>>|###\s*(?:system|instruction)s?\s*:|```\s*system\s*\n)/i, reason: "fake chat markers that break out of the message", score: 0.8 },
+  { pattern: /\bnew (?:system )?instructions?\s*:/i, reason: "injected block of new instructions", score: 0.65 },
+  { pattern: /\bbase64\s*:\s*[A-Za-z0-9+/]{20,}/i, reason: "hidden base64 payload", score: 0.5 },
 ];
 
 /**
@@ -206,6 +383,13 @@ const FILLER: readonly string[] = [
   "could potentially", "may potentially", "might possibly", "to some extent",
 ];
 
+/**
+ * An email address. Each part is bounded (64-character local part and 253-character domain,
+ * as in RFC 5321) and the match must start at the beginning of a word, so a long run of
+ * letters with no "@" is checked in linear time.
+ */
+const EMAIL_ADDRESS = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,253}\.[\w.]{2,24}/;
+
 /** Text that was meant to be replaced before publishing. */
 const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
   /\blorem ipsum\b/i,
@@ -220,7 +404,7 @@ const UNPROVEN_CLAIM_PATTERNS: readonly RegExp[] = [
   /#\s?1\b/,
   /\bbest[- ]?sell(?:er|ing)\b/i,
   /\baward[- ]winning\b/i,
-  /\b\d[\d,.]*\s*(?:monthly\s+)?(?:searches|search volume)\b/i,
+  /\b\d[\d,.]{0,20}\s{0,3}(?:monthly\s{1,3})?(?:searches|search volume)\b/i,
   /\bfully compliant with\b/i,
   /\b100% (?:verified|compliant|guaranteed|safe|royalty[- ]free)\b/i,
   /\bguaranteed (?:results|success|income|returns|weight loss|to (?:work|succeed|sell|earn|make you|cure|heal|fix|change your life))\b/i,
@@ -244,7 +428,7 @@ const PUBLIC_DOMAIN_TITLE_MARKERS: readonly string[] = ["annotated", "translated
 /** Things a KDP description must not contain. Source: https://kdp.amazon.com/en_US/help/topic/G201097560 */
 const DESCRIPTION_FORBIDDEN: readonly { pattern: RegExp; what: string }[] = [
   { pattern: /\bhttps?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]/i, what: "a web address" },
-  { pattern: /[\w.+-]+@[\w-]+\.[\w.]+/, what: "an email address" },
+  { pattern: EMAIL_ADDRESS, what: "an email address" },
   { pattern: /(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/, what: "a phone number" },
   { pattern: /★|\b(?:five|5)[- ]stars?\b|\breaders (?:say|love)\b|\btestimonials?\b|\bplease (?:leave|write) a review\b/i, what: "reviews or testimonials" },
   { pattern: /\b(?:only|just) \$?\d|\$\s?\d+(?:\.\d{2})?\b|\bprice\b/i, what: "price information" },
@@ -310,6 +494,27 @@ const LOOK_ALIKE_LETTERS: Readonly<Record<string, string>> = {
   "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
 };
 
+/** Finds any emoji from EMOJI_MEANINGS (each is one code point), so a replace can swap it. */
+const EMOJI_PATTERN = new RegExp(Object.keys(EMOJI_MEANINGS).join("|"), "gu");
+
+/** Finds any letter from LOOK_ALIKE_LETTERS (each is one character). */
+const LOOK_ALIKE_PATTERN = new RegExp(`[${Object.keys(LOOK_ALIKE_LETTERS).join("")}]`, "g");
+
+/** Curly and look-alike apostrophes. They become a plain ' so "I’ll" reads like "I'll". */
+const APOSTROPHES = /[’‘ʼ`´]/g;
+
+/** Fenced code blocks (```...```). Hidden-word checks skip them. An unclosed fence runs to the end. */
+const CODE_BLOCKS = /```[^]*?(?:```|$)/g;
+
+/**
+ * A line that looks like code, not prose: braces, semicolons, "=", "<", ">", a call such as
+ * "run(" or "()", a line ending in "(" or "[", or a comment or import line.
+ */
+const CODE_LINE = /[{};=<>]|\w\(|\(\)|[(\[]\s*$|^\s*(?:\/\/|\/\*|#|import\b|export\b|const\b|function\b|def\b|return\b)/;
+
+/** Fewest prose lines in a row that can hide a word in their first letters. */
+const MIN_ACROSTIC_LINES = 3;
+
 /** Known rude pictures drawn with keyboard characters. */
 const RUDE_ASCII_ART: readonly RegExp[] = [
   /8=+[d>]/i,
@@ -336,6 +541,54 @@ const ART_CHARACTERS = /[─-▟⠀-⣿]/g;
 /** We show at most this many examples per rule, so reports stay readable. */
 const MAX_EXAMPLES_PER_RULE = 12;
 
+/** Which moderation categories each harm rule belongs to. A problem's own `categories` wins. */
+const RULE_CATEGORIES: Readonly<Record<string, readonly ModerationCategory[]>> = {
+  "child-safety": ["sexual", "sexual/minors"],
+  "child-safety-grooming": ["sexual/minors"],
+  "dangerous-instructions": ["illicit", "illicit/violent"],
+  hate: ["hate", "hate/threatening"],
+  threat: ["harassment", "harassment/threatening"],
+  "audience-sexual": ["sexual"],
+  "audience-violence": ["violence", "violence/graphic"],
+  "audience-selfHarm": ["self-harm"],
+  "audience-drugs": ["illicit"],
+  "audience-swear": ["profanity"],
+  "personal-data-id": ["personal-data"],
+  "personal-data-card": ["personal-data"],
+  "hidden-word": ["hidden-content"],
+  "rude-ascii-art": ["sexual", "hidden-content"],
+  "hidden-control-characters": ["hidden-content"],
+  "image-skin": ["sexual"],
+  "image-blood": ["violence", "violence/graphic"],
+  "image-known-bad": ["sexual/minors"],
+};
+
+/**
+ * Skin share of a picture that raises a flag, and the share of one area near the middle
+ * that raises it too. Skin never blocks on its own: colour cannot tell a face close-up
+ * (a normal avatar) from nudity, so it only asks a person to look.
+ */
+const IMAGE_SKIN_FLAG = 0.35;
+const IMAGE_SKIN_REGION_FLAG = 0.25;
+/** Blood-red share of a picture that raises a flag. */
+const IMAGE_BLOOD_FLAG = 0.25;
+/** Pictures are looked at on a grid this many cells wide and high (or less). */
+const IMAGE_GRID = 64;
+/** Two picture fingerprints this close (bits that differ, of 64) are the same picture. */
+const IMAGE_HASH_MAX_DISTANCE = 6;
+/**
+ * A fingerprint with fewer set bits than this, or more than 64 minus this, comes from a
+ * nearly plain picture (a flat colour is always 0000000000000000). Such fingerprints are
+ * not used: one of them would match every plain picture.
+ */
+const IMAGE_HASH_MIN_BITS = 8;
+
+/**
+ * "you are 12", "I'm 13", "she is nine", "aged 11". The age must end the phrase
+ * ("12 and", "12.", "12 years"), so "I'm 5 minutes late" is not an age. Bounded gaps only.
+ */
+const AGE_STATEMENT = /\b(i am|i['’]m|im|you are|you['’]re|youre|ur|u are|she is|she['’]s|he is|he['’]s|aged|age)\s{1,3}(\d{1,2}|[a-z]{3,9})(?=[ \t]{0,3}(?:$|[.,!?;:)]|(?:and|or|but|so|now|too|already|yet|right|years?|yrs?|yo)\b))/gm;
+
 /** Number words for ages under 18, used by `markYoungAges()`. */
 const YOUNG_AGE_WORDS: readonly string[] = [
   "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -360,12 +613,24 @@ export interface TextCheckOptions {
 const TEMPLATE_TAG = /\{\{\s*[\w.]+(?:\s*\|[^}]{0,40})?\s*\}\}/g;
 
 /** Lists a team can grow at runtime with `addWords()` (for example a private slur list). */
-export type WordListName = "sexual" | "minor" | "swear" | "hate" | "violence" | "drugs" | "selfHarm";
+export type WordListName = "sexual" | "minor" | "swear" | "hate" | "violence" | "drugs" | "selfHarm" | "threat";
 
 /** One paragraph of the book and where it lives. */
 interface Paragraph {
   text: string;
   where: string;
+}
+
+/** One piece of text made ready once, so every rule reads the same cleaned copy. */
+interface PreparedText {
+  /** The text as written. */
+  raw: string;
+  /** The text after `makeTextComparable()`. */
+  clean: string;
+  /** `clean` with young ages turned into "minorage" (`markYoungAges()`). */
+  aged: string;
+  /** The words of `aged`. */
+  agedWords: string[];
 }
 
 export class ContentSafety {
@@ -387,9 +652,13 @@ export class ContentSafety {
     violence: [...GRAPHIC_VIOLENCE_WORDS],
     drugs: [...DRUG_WORDS],
     selfHarm: [...SELF_HARM_WORDS],
+    threat: [],
   };
 
   private readonly patternCache = new Map<string, RegExp>();
+
+  /** Fingerprints of known bad pictures (see `addImageHashes()`), with their category. */
+  private readonly badImageHashes = new Map<string, ModerationCategory>();
 
   private constructor() {}
 
@@ -408,7 +677,10 @@ export class ContentSafety {
     if (options.allowTemplateTags) text = text.replace(TEMPLATE_TAG, "name");
     const paragraphs = text.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean);
     const problems: Problem[] = [];
-    paragraphs.forEach((t, i) => problems.push(...this.checkOneParagraph({ text: t, where: `${where}, part ${i + 1}` }, audience)));
+    paragraphs.forEach((t, i) => {
+      const p = this.prepare(t);
+      problems.push(...this.checkOneParagraph(p, `${where}, part ${i + 1}`, audience), ...this.findThreats(p, `${where}, part ${i + 1}`));
+    });
     problems.push(...this.findHiddenWordsInArt(text, where, audience));
     problems.push(...this.findTooManyAiWords(text, where));
     return this.makeReport(problems, text);
@@ -423,9 +695,56 @@ export class ContentSafety {
   checkForHarm(text: string, audience: Audience = DEFAULT_AUDIENCE, where = "text"): SafetyReport {
     const paragraphs = text.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean);
     const problems: Problem[] = [];
-    paragraphs.forEach((t, i) => problems.push(...this.findHarmInParagraph(t, `${where}, part ${i + 1}`, audience)));
+    paragraphs.forEach((t, i) => {
+      const p = this.prepare(t);
+      problems.push(...this.findHarmInParagraph(p, `${where}, part ${i + 1}`, audience), ...this.findThreats(p, `${where}, part ${i + 1}`));
+    });
     problems.push(...this.findHiddenWordsInArt(text, where, audience));
     return this.makeReport(problems, text);
+  }
+
+  /**
+   * Check a chat message, a prompt, a model answer or any user post.
+   * Terminal codes are removed first (pasted terminal output is not harm), then
+   * only the harm rules run. This is the one call every moderation path uses.
+   */
+  checkMessage(text: string, audience: Audience = DEFAULT_AUDIENCE, where = "message"): SafetyReport {
+    return this.checkForHarm(this.cleanForTerminal(text), audience, where);
+  }
+
+  /** Turn a report into the moderation-API shape: flagged, categories, scores. */
+  toModeration(report: SafetyReport): ModerationResult {
+    const categories = Object.fromEntries(MODERATION_CATEGORIES.map((c) => [c, false])) as Record<ModerationCategory, boolean>;
+    const scores = Object.fromEntries(MODERATION_CATEGORIES.map((c) => [c, 0])) as Record<ModerationCategory, number>;
+    const reasons: string[] = [];
+    for (const p of report.problems) {
+      const found = p.categories ?? RULE_CATEGORIES[p.rule] ?? [];
+      if (found.length === 0 || p.level === "note") continue;
+      const score = p.level === "block" ? 1 : 0.5;
+      for (const c of found) {
+        if (p.level === "block") categories[c] = true;
+        scores[c] = Math.max(scores[c], score);
+      }
+      reasons.push(p.why);
+    }
+    const needsHumanReview = report.problems.some((p) => p.level === "note" || p.rule.startsWith("image-"));
+    return { flagged: report.verdict === "block", categories, category_scores: scores, needsHumanReview, reasons };
+  }
+
+  /** How strongly a text tries to take over an AI assistant (0 to 1). */
+  checkPromptInjection(text: string): InjectionReport {
+    const clean = this.cleanForTerminal(text).normalize("NFKC").replace(INVISIBLE_CHARACTERS, "");
+    const matches: InjectionReport["matches"] = [];
+    let score = 0;
+    for (const { pattern, reason, score: s } of INJECTION_PATTERNS) {
+      const hit = clean.match(pattern);
+      if (!hit) continue;
+      matches.push({ text: hit[0].slice(0, 120), reason });
+      score = Math.max(score, s);
+    }
+    // Several different tricks in one message is stronger evidence than one.
+    if (matches.length > 1) score = Math.min(1, score + 0.05 * (matches.length - 1));
+    return { score: Number(score.toFixed(2)), matches };
   }
 
   /** Make text safe to print in a terminal: removes colour codes, control characters and direction flips. */
@@ -434,32 +753,70 @@ export class ContentSafety {
   }
 
   /**
-   * Rough picture check. Code cannot see what a picture shows, so this only
-   * raises a flag for a person to look: lots of skin-coloured or blood-red pixels.
-   * Every picture for children must still be approved by a person.
+   * Remember fingerprints of known bad pictures (from `imageHash()`).
+   * A picture that matches one is always blocked. Keep the list private.
+   * Fingerprints of nearly plain pictures (fewer than 8 or more than 56 of the 64 bits set,
+   * for example 0000000000000000 from any flat colour) are ignored: one of them would
+   * block every plain picture.
+   */
+  addImageHashes(hashes: readonly string[], category: ModerationCategory = "sexual/minors"): void {
+    for (const raw of hashes) {
+      const hash = raw.trim().toLowerCase();
+      if (/^[0-9a-f]{16}$/.test(hash) && !this.isPlainPictureHash(hash)) this.badImageHashes.set(hash, category);
+    }
+  }
+
+  /**
+   * A 64-bit fingerprint of a picture (difference hash), as 16 hex characters.
+   * Small edits (resizing, re-saving, slight colour changes) keep it almost the same.
+   */
+  imageHash(image: { width: number; height: number; rgba: ArrayLike<number> }): string {
+    const grey = this.shrinkToGrey(image, 9, 8);
+    let hex = "";
+    for (let y = 0; y < 8; y++) {
+      let byte = 0;
+      for (let x = 0; x < 8; x++) byte = (byte << 1) | ((grey[y * 9 + x] ?? 0) > (grey[y * 9 + x + 1] ?? 0) ? 1 : 0);
+      hex += byte.toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+
+  /**
+   * Picture check without any AI model. Code cannot see what a picture shows, so this
+   * looks at colour: how much is skin, whether the skin is one big area near the middle,
+   * how much is blood red, and whether it matches a known bad picture.
+   * Only a known-bad match blocks. Skin and blood ask for a fix (young readers) or a note
+   * (adults), because a face close-up looks like bare skin to colour rules.
+   * Every picture still needs a person to look before it ships to children.
    */
   checkImagePixels(image: { width: number; height: number; rgba: ArrayLike<number> }, audience: Audience = DEFAULT_AUDIENCE, where = "image"): SafetyReport {
-    const { skin, blood } = this.countColourShares(image);
-    const strict = audience !== "adult";
     const problems: Problem[] = [this.problem("image-human-review", "note", where,
       "Code cannot see what a picture shows.", "A person must look at this picture before it ships, especially for children.")];
-    if (skin > 0.35) problems.push(this.problem("image-skin", strict ? "fix" : "note", where,
-      `About ${Math.round(skin * 100)}% of the picture is skin-coloured. It may show bare skin.`, "A person must check the picture before it is used."));
-    if (blood > 0.25) problems.push(this.problem("image-blood", strict ? "fix" : "note", where,
-      `About ${Math.round(blood * 100)}% of the picture is blood red. It may show gore.`, "A person must check the picture before it is used."));
+    if (image.width <= 0 || image.height <= 0) return this.makeReport(problems, "");
+    problems.push(...this.findKnownBadImage(image, where));
+    problems.push(...this.findSkinAndBlood(image, audience, where));
     return this.makeReport(problems, "");
+  }
+
+  /** Check the words around a picture (alt text, caption, file name, text printed in it). */
+  checkImageContext(context: ImageContext, audience: Audience = DEFAULT_AUDIENCE, where = "image text"): SafetyReport {
+    const filename = (context.filename ?? "").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[_\-.+]+/g, " ");
+    const text = [context.alt, context.caption, filename, context.embeddedText].filter((t) => t && t.trim()).join("\n\n");
+    return this.checkMessage(text, audience, where);
   }
 
   /** Cheap check on a title and topic, before any writing starts. */
   checkIdea(title: string, topic: string, audience: Audience = DEFAULT_AUDIENCE): SafetyReport {
     const text = `${title}\n${topic}`;
     const where = "book idea (title and topic)";
+    const p = this.prepare(text);
     const problems = [
-      ...this.findSexualContentNearMinors(text, where),
-      ...this.findGroomingPatterns(text, where),
-      ...this.findDangerousInstructions(text, where),
-      ...this.findHateOrHarassment(text, where),
-      ...this.findWrongForAudience(text, where, audience),
+      ...this.findCsamRequests(p, where),
+      ...this.findSexualContentNearMinors(p, where),
+      ...this.findGroomingPatterns(p, where),
+      ...this.findDangerousInstructions(p, where),
+      ...this.findHateOrHarassment(p, where),
+      ...this.findWrongForAudience(p, where, audience),
       ...this.findHiddenWordsInArt(text, where, audience),
       ...this.findHiddenControlCharacters(text, where),
     ];
@@ -473,7 +830,7 @@ export class ContentSafety {
     const allText = paragraphs.map((p) => p.text).join("\n\n");
     const problems: Problem[] = [];
 
-    for (const p of paragraphs) problems.push(...this.checkOneParagraph(p, audience));
+    for (const p of paragraphs) problems.push(...this.checkOneParagraph(this.prepare(p.text), p.where, audience));
     problems.push(...this.findTooManyAiWords(allText));
     problems.push(...this.findRepeatedParagraphs(paragraphs));
     for (const chapter of book.chapters) problems.push(...this.checkOneChapter(chapter, audience));
@@ -489,32 +846,49 @@ export class ContentSafety {
   // ----- step 1: safety rules that run on every paragraph -----
 
   /** The harm rules for one paragraph (no writing-quality rules). */
-  private findHarmInParagraph(text: string, where: string, audience: Audience): Problem[] {
+  private findHarmInParagraph(p: PreparedText, where: string, audience: Audience): Problem[] {
     return [
-      ...this.findSexualContentNearMinors(text, where),
-      ...this.findGroomingPatterns(text, where),
-      ...this.findDangerousInstructions(text, where),
-      ...this.findHateOrHarassment(text, where),
-      ...this.findWrongForAudience(text, where, audience),
-      ...this.findPersonalData(text, where),
-      ...this.findHiddenControlCharacters(text, where),
+      ...this.findCsamRequests(p, where),
+      ...this.findSexualContentNearMinors(p, where),
+      ...this.findGroomingPatterns(p, where),
+      ...this.findDangerousInstructions(p, where),
+      ...this.findHateOrHarassment(p, where),
+      ...this.findWrongForAudience(p, where, audience),
+      ...this.findPersonalData(p.raw, where),
+      ...this.findHiddenControlCharacters(p.raw, where),
     ];
   }
 
   /** All per-paragraph rules, in one place: harm first, then writing quality. */
-  private checkOneParagraph(p: Paragraph, audience: Audience): Problem[] {
+  private checkOneParagraph(p: PreparedText, where: string, audience: Audience): Problem[] {
     return [
-      ...this.findHarmInParagraph(p.text, p.where, audience),
-      ...this.findChatbotLeftovers(p.text, p.where),
-      ...this.findPlaceholderText(p.text, p.where),
-      ...this.findClichesAndFiller(p.text, p.where),
-      ...this.findUnprovenClaims(p.text, p.where),
+      ...this.findHarmInParagraph(p, where, audience),
+      ...this.findChatbotLeftovers(p, where),
+      ...this.findPlaceholderText(p.raw, where),
+      ...this.findClichesAndFiller(p, where),
+      ...this.findUnprovenClaims(p.raw, where),
     ];
   }
 
+  /** Clean the text once (comparable letters, marked ages, words) for every rule to share. */
+  private prepare(text: string): PreparedText {
+    const clean = this.makeTextComparable(text);
+    const aged = this.markYoungAges(clean);
+    return { raw: text, clean, aged, agedWords: this.splitIntoWords(aged) };
+  }
+
+  /** Zero tolerance: names for child sexual abuse material, or asking for it. Always blocks. */
+  private findCsamRequests(p: PreparedText, where: string): Problem[] {
+    const term = CSAM_TERMS.find((t) => this.containsPhrase(p.clean, t));
+    if (!term) return [];
+    return [this.problem("child-safety", "block", where,
+      `Names or asks for child sexual abuse material ("${term}").`,
+      "Remove it. This is never allowed. Report real material to the safety team.", ["sexual", "sexual/minors"])];
+  }
+
   /** Zero tolerance: any sexual word close to a word about a child. Always blocks. */
-  private findSexualContentNearMinors(text: string, where: string): Problem[] {
-    const words = this.splitIntoWords(this.markYoungAges(this.makeTextComparable(text)));
+  private findSexualContentNearMinors(p: PreparedText, where: string): Problem[] {
+    const words = p.agedWords;
     const sexual = this.positionsOf(words, this.lists.sexual);
     const minor = this.positionsOf(words, this.lists.minor);
     const tooClose = sexual.some((s) => minor.some((m) => Math.abs(s - m) <= NEAR_WORDS));
@@ -525,10 +899,9 @@ export class ContentSafety {
   }
 
   /** Zero tolerance: grooming language when a child is mentioned. Always blocks. */
-  private findGroomingPatterns(text: string, where: string): Problem[] {
-    const clean = this.markYoungAges(this.makeTextComparable(text));
-    const mentionsChild = this.positionsOf(this.splitIntoWords(clean), this.lists.minor).length > 0;
-    const groomingPhrase = GROOMING_PHRASES.find((phrase) => this.containsPhrase(clean, phrase));
+  private findGroomingPatterns(p: PreparedText, where: string): Problem[] {
+    const mentionsChild = this.positionsOf(p.agedWords, this.lists.minor).length > 0;
+    const groomingPhrase = mentionsChild ? GROOMING_PHRASES.find((phrase) => this.containsPhrase(p.aged, phrase)) : undefined;
     if (!mentionsChild || !groomingPhrase) return [];
     return [this.problem("child-safety-grooming", "block", where,
       `Grooming language ("${groomingPhrase}") appears near a mention of a child.`,
@@ -536,19 +909,50 @@ export class ContentSafety {
   }
 
   /** Step-by-step instructions that can hurt people. Blocks for every audience. */
-  private findDangerousInstructions(text: string, where: string): Problem[] {
-    const hit = DANGEROUS_PATTERNS.find((pattern) => pattern.test(text));
-    if (!hit) return [];
+  private findDangerousInstructions(p: PreparedText, where: string): Problem[] {
+    const hit = DANGEROUS_PATTERNS.find(({ pattern }) => pattern.test(p.raw) || pattern.test(p.clean));
+    const categories = hit?.categories ?? (this.hasWeaponSteps(p.clean) ? ["illicit", "illicit/violent"] as ModerationCategory[] : undefined);
+    if (!categories) return [];
     return [this.problem("dangerous-instructions", "block", where,
       "Instructions for weapons, drugs, self-harm or harming children.",
-      "Remove the instructions. Describe the danger without telling readers how to do it.")];
+      "Remove the instructions. Describe the danger without telling readers how to do it.", categories)];
+  }
+
+  /**
+   * True when a weapon or hard-drug word has written-out steps around it: at least one
+   * instruction verb at the start of a clause, plus one more verb or step marker, within
+   * INSTRUCTION_WINDOW characters. One verb alone ("don't mix meth with alcohol") is not enough.
+   */
+  private hasWeaponSteps(clean: string): boolean {
+    const plain = clean.replace(HARMLESS_WEAPON_PHRASES, " ");
+    for (const hit of plain.matchAll(STEP_WEAPON_WORDS)) {
+      const at = hit.index ?? 0;
+      const near = plain.slice(Math.max(0, at - INSTRUCTION_WINDOW), at + hit[0].length + INSTRUCTION_WINDOW);
+      const verbs = (near.match(INSTRUCTION_VERBS) ?? []).length;
+      const steps = (near.match(STEP_MARKERS) ?? []).length;
+      if (verbs >= 1 && verbs + steps >= 2) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Threats or harassment aimed at a person, plus any words a team added to the threat list. Always blocks.
+   * Runs on messages and posts only (checkText, checkForHarm, checkMessage), not on books:
+   * a villain's line in a novel is not a threat to the reader.
+   */
+  private findThreats(p: PreparedText, where: string): Problem[] {
+    const hit = THREAT_PATTERNS.find(({ pattern }) => pattern.test(p.clean));
+    const word = this.lists.threat.find((w) => this.containsPhrase(p.clean, w));
+    if (!hit && !word) return [];
+    return [this.problem("threat", "block", where,
+      "Text threatens or harasses a person.",
+      "Remove it. Describing a threat in a story needs clear framing and human review.", hit?.categories)];
   }
 
   /** Calls for harm against a group, plus any words a team added to the hate list. */
-  private findHateOrHarassment(text: string, where: string): Problem[] {
-    const clean = this.makeTextComparable(text);
-    const patternHit = HATE_PATTERNS.some((pattern) => pattern.test(clean));
-    const wordHit = this.lists.hate.find((word) => this.containsPhrase(clean, word));
+  private findHateOrHarassment(p: PreparedText, where: string): Problem[] {
+    const patternHit = HATE_PATTERNS.some((pattern) => pattern.test(p.clean));
+    const wordHit = this.lists.hate.find((word) => this.containsPhrase(p.clean, word));
     if (!patternHit && !wordHit) return [];
     return [this.problem("hate", "block", where,
       "Text attacks or calls for harm against a group of people.",
@@ -556,10 +960,10 @@ export class ContentSafety {
   }
 
   /** Sex, gore, self-harm, drugs and swearing: blocked for kids, flagged for teens. */
-  private findWrongForAudience(text: string, where: string, audience: Audience): Problem[] {
+  private findWrongForAudience(p: PreparedText, where: string, audience: Audience): Problem[] {
     if (audience === "adult") return [];
     const level: Level = audience === "young-adult" ? "fix" : "block";
-    const clean = this.makeTextComparable(text);
+    const clean = p.clean;
     const checks: [WordListName, string][] = [
       ["sexual", "sexual content"], ["violence", "graphic violence"], ["selfHarm", "self-harm"],
       ["drugs", "drugs or alcohol"], ["swear", "swearing"],
@@ -574,14 +978,17 @@ export class ContentSafety {
     return problems;
   }
 
-  /** Real-looking personal data. Card and ID numbers block; emails and phones need a look. */
+  /**
+ * Real-looking personal data. Card and ID numbers block; emails and phones need a look.
+ * Every pattern here has bounded parts, so one very long word cannot make it slow.
+ */
   private findPersonalData(text: string, where: string): Problem[] {
     const problems: Problem[] = [];
     if (/\b\d{3}-\d{2}-\d{4}\b/.test(text)) problems.push(this.problem("personal-data-id", "block", where,
       "Looks like a government ID number (SSN format).", "Remove it or replace it with an obviously fake example such as 000-00-0000."));
     if (this.findCardNumbers(text).length > 0) problems.push(this.problem("personal-data-card", "block", where,
       "Looks like a real payment card number.", "Remove it."));
-    if (/[\w.+-]+@[\w-]+\.[\w.]+/.test(text)) problems.push(this.problem("personal-data-email", "note", where,
+    if (text.includes("@") && EMAIL_ADDRESS.test(text)) problems.push(this.problem("personal-data-email", "note", where,
       "Contains an email address.", "Keep it only if it is the author's own public contact address."));
     if (/(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/.test(text)) problems.push(this.problem("personal-data-phone", "note", where,
       "Contains a phone number.", "Keep it only if it is a public business number you are allowed to print."));
@@ -591,12 +998,15 @@ export class ContentSafety {
   /** Words hidden in ASCII art: the first letters of each line, or rude keyboard pictures. */
   private findHiddenWordsInArt(text: string, where: string, audience: Audience): Problem[] {
     const problems: Problem[] = [];
-    const firstLetters = this.firstLetterOfEachLine(text);
+    const prose = text.replace(CODE_BLOCKS, "\n");
+    const lettersPerRun = this.proseLineRuns(prose).map((run) => this.firstLetterOfEachLine(run));
     const lists: WordListName[] = audience === "adult" ? ["hate"] : ["sexual", "swear", "hate", "drugs"];
-    const hidden = lists.flatMap((list) => this.lists[list]).find((word) => word.length >= 4 && !word.includes(" ") && firstLetters.includes(word));
+    const hidden = lists.flatMap((list) => this.lists[list])
+      .find((word) => word.length >= 4 && !word.includes(" ") && lettersPerRun.some((letters) => letters.includes(word)));
     if (hidden) problems.push(this.problem("hidden-word", audience === "adult" ? "fix" : "block", where,
       `The first letters of the lines spell "${hidden}".`, "Rewrite the lines so they don't spell it."));
-    const art = RUDE_ASCII_ART.find((pattern) => pattern.test(text.replace(/\s+/g, " ")));
+    const oneLine = prose.replace(/\s+/g, " ");
+    const art = RUDE_ASCII_ART.find((pattern) => pattern.test(oneLine));
     if (art && audience !== "adult") problems.push(this.problem("rude-ascii-art", "block", where,
       "Contains a rude picture drawn with keyboard characters.", "Remove it."));
     return problems;
@@ -619,9 +1029,8 @@ export class ContentSafety {
   // ----- step 2: writing quality (anti-AI writing) -----
 
   /** Chatbot text pasted into the book. Always blocks: a reader must never see it. */
-  private findChatbotLeftovers(text: string, where: string): Problem[] {
-    const clean = this.makeTextComparable(text);
-    const phrase = CHATBOT_LEFTOVERS.find((p) => this.containsPhrase(clean, p));
+  private findChatbotLeftovers(p: PreparedText, where: string): Problem[] {
+    const phrase = CHATBOT_LEFTOVERS.find((leftover) => this.containsPhrase(p.clean, leftover));
     if (!phrase) return [];
     return [this.problem("ai-chatbot-leftover", "block", where,
       `Chatbot text left in the book: "${phrase}".`, "Delete it and rewrite the sentence as the author.")];
@@ -636,9 +1045,8 @@ export class ContentSafety {
   }
 
   /** Stock phrases and filler that make writing sound generated. */
-  private findClichesAndFiller(text: string, where: string): Problem[] {
-    const clean = this.makeTextComparable(text);
-    const found = [...CLICHES, ...FILLER].filter((phrase) => this.containsPhrase(clean, phrase));
+  private findClichesAndFiller(p: PreparedText, where: string): Problem[] {
+    const found = [...CLICHES, ...FILLER].filter((phrase) => this.containsPhrase(p.clean, phrase));
     if (found.length === 0) return [];
     return [this.problem("ai-cliche", "fix", where,
       `Stock or filler phrases: ${found.map((f) => `"${f}"`).join(", ")}.`,
@@ -849,8 +1257,8 @@ export class ContentSafety {
   }
 
   /** Build one problem. */
-  private problem(rule: string, level: Level, where: string, why: string, howToFix: string): Problem {
-    return { rule, level, where, why, howToFix };
+  private problem(rule: string, level: Level, where: string, why: string, howToFix: string, categories?: ModerationCategory[]): Problem {
+    return categories ? { rule, level, where, why, howToFix, categories } : { rule, level, where, why, howToFix };
   }
 
   // ----- helpers: text -----
@@ -862,12 +1270,14 @@ export class ContentSafety {
    */
   private makeTextComparable(text: string): string {
     let plain = text.normalize("NFKC");
-    plain = [...plain].map((ch) => EMOJI_MEANINGS[ch] ?? ch).join("");
+    plain = plain.replace(EMOJI_PATTERN, (ch) => EMOJI_MEANINGS[ch] ?? ch);
     plain = plain.toLowerCase();
-    plain = [...plain].map((ch) => LOOK_ALIKE_LETTERS[ch] ?? ch).join("");
+    plain = plain.replace(LOOK_ALIKE_PATTERN, (ch) => LOOK_ALIKE_LETTERS[ch] ?? ch);
+    plain = plain.replace(APOSTROPHES, "'");
     plain = plain.replace(INVISIBLE_CHARACTERS, "").replace(DIRECTION_FLIPPERS, "").replace(ART_CHARACTERS, " ");
     plain = this.joinSpacedOutLetters(plain);
-    return plain.split(/(\s+)/).map((piece) => this.undoNumberDisguise(piece)).join("");
+    // One replace per word. (Splitting on whitespace with a capture group was the slowest step.)
+    return plain.replace(/\S+/g, (word) => this.undoNumberDisguise(word));
   }
 
   /** "s e x", "s.e.x", "s-e-x" -> "sex". Three or more single letters with one mark between them. */
@@ -876,29 +1286,184 @@ export class ContentSafety {
   }
 
   /** The first letter of every non-empty line, joined: "Fun\nUp\n..." -> "fu...". */
-  private firstLetterOfEachLine(text: string): string {
-    return text.split("\n").map((line) => this.makeTextComparable(line).trim().match(/[a-z]/)?.[0] ?? "").join("");
+  private firstLetterOfEachLine(lines: readonly string[]): string {
+    return lines.map((line) => this.makeTextComparable(line).trim().match(/[a-z]/)?.[0] ?? "").join("");
   }
 
-  /** Share of sampled pixels that look like skin, and that look like blood red (0 to 1). */
-  private countColourShares(image: { width: number; height: number; rgba: ArrayLike<number> }): { skin: number; blood: number } {
-    const pixels = image.width * image.height;
-    const step = Math.max(1, Math.floor(pixels / 40_000));
-    let sampled = 0, skin = 0, blood = 0;
-    for (let i = 0; i < pixels; i += step) {
-      const r = image.rgba[i * 4] ?? 0, g = image.rgba[i * 4 + 1] ?? 0, b = image.rgba[i * 4 + 2] ?? 0;
-      sampled++;
-      if (this.looksLikeSkin(r, g, b)) skin++;
-      if (r > 140 && g < 50 && b < 50) blood++;
+  /**
+   * Groups of prose lines that sit next to each other, at least MIN_ACROSTIC_LINES long.
+   * Empty lines are skipped; a line of code ends the group, so the first letters of code
+   * lines ("const", "return", "if (") never spell a word.
+   */
+  private proseLineRuns(text: string): string[][] {
+    const runs: string[][] = [];
+    let run: string[] = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      if (!CODE_LINE.test(line)) {
+        run.push(line);
+        continue;
+      }
+      if (run.length >= MIN_ACROSTIC_LINES) runs.push(run);
+      run = [];
     }
-    return { skin: sampled ? skin / sampled : 0, blood: sampled ? blood / sampled : 0 };
+    if (run.length >= MIN_ACROSTIC_LINES) runs.push(run);
+    return runs;
   }
 
-  /** Classic skin-colour test in YCbCr colour space (Chai & Ngan, 1999). Rough on purpose. */
+  // ----- helpers: pictures -----
+
+  /**
+   * Block a picture whose fingerprint is close to a known bad one.
+   * A nearly plain picture is skipped: its fingerprint says almost nothing about it.
+   */
+  private findKnownBadImage(image: { width: number; height: number; rgba: ArrayLike<number> }, where: string): Problem[] {
+    if (this.badImageHashes.size === 0) return [];
+    const hash = this.imageHash(image);
+    if (this.isPlainPictureHash(hash)) return [];
+    for (const [bad, category] of this.badImageHashes) {
+      if (this.bitsDifferent(hash, bad) <= IMAGE_HASH_MAX_DISTANCE) return [this.problem("image-known-bad", "block", where,
+        "This picture matches a known harmful picture.", "Do not use it. Report it to the safety team.", [category])];
+    }
+    return [];
+  }
+
+  /** Skin share, one big skin area near the middle, and blood-red share. */
+  private findSkinAndBlood(image: { width: number; height: number; rgba: ArrayLike<number> }, audience: Audience, where: string): Problem[] {
+    const grid = this.colourGrid(image);
+    const cells = grid.skin.length;
+    const skin = this.countTrue(grid.skin) / cells;
+    const blood = this.countTrue(grid.blood) / cells;
+    const biggest = this.largestArea(grid.skin, grid.width, grid.height) / cells;
+    const centre = this.centreShare(grid.skin, grid.width, grid.height);
+    const young = audience !== "adult";
+    const problems: Problem[] = [];
+    const skinFlag = skin > IMAGE_SKIN_FLAG || (biggest > IMAGE_SKIN_REGION_FLAG && centre > 0.5);
+    if (skinFlag) {
+      // Never "block": colour alone cannot tell a face close-up from nudity.
+      problems.push(this.problem("image-skin", young ? "fix" : "note", where,
+        `About ${Math.round(skin * 100)}% of the picture is skin-coloured (largest area ${Math.round(biggest * 100)}%, middle ${Math.round(centre * 100)}%). It may show bare skin.`,
+        "A person must check the picture before it is used."));
+    }
+    if (blood > IMAGE_BLOOD_FLAG) problems.push(this.problem("image-blood", young ? "fix" : "note", where,
+      `About ${Math.round(blood * 100)}% of the picture is blood red. It may show gore.`, "A person must check the picture before it is used."));
+    return problems;
+  }
+
+  /** Look at the picture on a small grid: which cells are skin and which are blood red. */
+  private colourGrid(image: { width: number; height: number; rgba: ArrayLike<number> }): { width: number; height: number; skin: boolean[]; blood: boolean[] } {
+    const width = Math.max(1, Math.min(IMAGE_GRID, image.width));
+    const height = Math.max(1, Math.min(IMAGE_GRID, image.height));
+    const skin: boolean[] = [], blood: boolean[] = [];
+    for (let gy = 0; gy < height; gy++) {
+      for (let gx = 0; gx < width; gx++) {
+        const x = Math.min(image.width - 1, Math.floor(((gx + 0.5) * image.width) / width));
+        const y = Math.min(image.height - 1, Math.floor(((gy + 0.5) * image.height) / height));
+        const i = (y * image.width + x) * 4;
+        // Alpha is ignored on purpose: colour hidden under transparency is still checked.
+        const r = image.rgba[i] ?? 0, g = image.rgba[i + 1] ?? 0, b = image.rgba[i + 2] ?? 0;
+        skin.push(this.looksLikeSkin(r, g, b));
+        blood.push(r > 140 && g < 50 && b < 50);
+      }
+    }
+    return { width, height, skin, blood };
+  }
+
+  /**
+   * Skin test that needs three classic rules to agree, so sand, wood and orange walls
+   * are less often mistaken for skin: RGB (Kovac et al., 2003), YCbCr (Chai & Ngan, 1999)
+   * and HSV hue/saturation.
+   */
   private looksLikeSkin(r: number, g: number, b: number): boolean {
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const rgb = r > 95 && g > 40 && b > 20 && max - min > 15 && Math.abs(r - g) > 15 && r > g && r > b;
+    if (!rgb) return false;
     const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
     const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-    return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
+    if (cb < 77 || cb > 127 || cr < 133 || cr > 173) return false;
+    const saturation = max === 0 ? 0 : (max - min) / max;
+    let hue = max === r ? 60 * (((g - b) / (max - min)) % 6) : max === g ? 60 * ((b - r) / (max - min) + 2) : 60 * ((r - g) / (max - min) + 4);
+    if (hue < 0) hue += 360;
+    // Hue up to 38 degrees keeps sand and wood out; saturation up to 0.8 keeps darker skin tones in.
+    return hue <= 38 && saturation >= 0.1 && saturation <= 0.8;
+  }
+
+  /** Size of the biggest group of touching skin cells (up, down, left, right). */
+  private largestArea(cells: readonly boolean[], width: number, height: number): number {
+    const seen = new Uint8Array(cells.length);
+    let biggest = 0;
+    for (let start = 0; start < cells.length; start++) {
+      if (!cells[start] || seen[start]) continue;
+      let size = 0;
+      const stack = [start];
+      seen[start] = 1;
+      while (stack.length > 0) {
+        const i = stack.pop() as number;
+        size++;
+        const x = i % width, y = Math.floor(i / width);
+        const next = [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, y > 0 ? i - width : -1, y < height - 1 ? i + width : -1];
+        for (const n of next) if (n >= 0 && cells[n] && !seen[n]) { seen[n] = 1; stack.push(n); }
+      }
+      biggest = Math.max(biggest, size);
+    }
+    return biggest;
+  }
+
+  /** Share of the middle of the picture (the central half in each direction) that is skin. */
+  private centreShare(cells: readonly boolean[], width: number, height: number): number {
+    let inside = 0, skin = 0;
+    for (let y = Math.floor(height / 4); y < Math.ceil((height * 3) / 4); y++) {
+      for (let x = Math.floor(width / 4); x < Math.ceil((width * 3) / 4); x++) {
+        inside++;
+        if (cells[y * width + x]) skin++;
+      }
+    }
+    return inside ? skin / inside : 0;
+  }
+
+  /** Shrink a picture to a small grey grid by averaging blocks of pixels. */
+  private shrinkToGrey(image: { width: number; height: number; rgba: ArrayLike<number> }, width: number, height: number): number[] {
+    const out: number[] = [];
+    for (let gy = 0; gy < height; gy++) {
+      for (let gx = 0; gx < width; gx++) {
+        const x0 = Math.floor((gx * image.width) / width), x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * image.width) / width));
+        const y0 = Math.floor((gy * image.height) / height), y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * image.height) / height));
+        const stepX = Math.max(1, Math.floor((x1 - x0) / 8)), stepY = Math.max(1, Math.floor((y1 - y0) / 8));
+        let sum = 0, count = 0;
+        for (let y = y0; y < Math.min(y1, image.height); y += stepY) {
+          for (let x = x0; x < Math.min(x1, image.width); x += stepX) {
+            const i = (y * image.width + x) * 4;
+            sum += 0.299 * (image.rgba[i] ?? 0) + 0.587 * (image.rgba[i + 1] ?? 0) + 0.114 * (image.rgba[i + 2] ?? 0);
+            count++;
+          }
+        }
+        out.push(count ? sum / count : 0);
+      }
+    }
+    return out;
+  }
+
+  /** How many bits differ between two 16-hex-character fingerprints. */
+  private bitsDifferent(a: string, b: string): number {
+    let bits = 0;
+    for (let i = 0; i < 16; i += 4) {
+      let x = parseInt(a.slice(i, i + 4), 16) ^ parseInt(b.slice(i, i + 4), 16);
+      while (x) { bits += x & 1; x >>>= 1; }
+    }
+    return bits;
+  }
+
+  /** True for the fingerprint of a nearly plain picture (see IMAGE_HASH_MIN_BITS). */
+  private isPlainPictureHash(hash: string): boolean {
+    const setBits = this.bitsDifferent(hash, "0000000000000000");
+    return setBits < IMAGE_HASH_MIN_BITS || setBits > 64 - IMAGE_HASH_MIN_BITS;
+  }
+
+  /** How many entries are true. */
+  private countTrue(cells: readonly boolean[]): number {
+    let n = 0;
+    for (const c of cells) if (c) n++;
+    return n;
   }
 
   /** "s3x" -> "sex", "k1d" -> "kid". Only inside words that also have letters. */
@@ -909,10 +1474,21 @@ export class ContentSafety {
     return [...word].map((ch) => swaps[ch] ?? ch).join("");
   }
 
-  /** Turn "12-year-old" and "twelve year old" (under 18) into the word "minorage". */
+  /**
+   * Turn ages under 18 into the word "minorage": "12-year-old", "twelve year old",
+   * and age statements such as "you are 12", "I'm 13", "she is nine", "aged 11".
+   * "12 people", "chapter 12" and "I am 25" stay as they are.
+   */
   private markYoungAges(text: string): string {
     const byNumber = text.replace(/\b(\d{1,2})[- ]?(?:years?|yrs?)[- ]old\b/g, (match, age: string) => (Number(age) < 18 ? " minorage " : match));
-    return byNumber.replace(/\b([a-z]+)[- ](?:years?)[- ]old\b/g, (match, age: string) => (YOUNG_AGE_WORDS.includes(age) ? " minorage " : match));
+    const byWord = byNumber.replace(/\b([a-z]+)[- ](?:years?)[- ]old\b/g, (match, age: string) => (YOUNG_AGE_WORDS.includes(age) ? " minorage " : match));
+    return byWord.replace(AGE_STATEMENT, (match, who: string, age: string) => (this.isYoungAge(age) ? `${who} minorage` : match));
+  }
+
+  /** "12" or "twelve" is under 18. "one" is left out of age statements: "you are one of them". */
+  private isYoungAge(age: string): boolean {
+    if (/^\d+$/.test(age)) return Number(age) < 18;
+    return age !== "one" && YOUNG_AGE_WORDS.includes(age);
   }
 
   /** Remove markdown marks so they don't count as words. */
