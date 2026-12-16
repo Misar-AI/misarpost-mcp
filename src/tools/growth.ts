@@ -165,4 +165,107 @@ export const growthTools: ToolDefinition[] = [
       return apiFetch(ctx, "/growth/domain-boost", { method: "POST", body: JSON.stringify(body) });
     },
   }),
+
+  defineTool({
+    name: "list_showcases",
+    category: "growth",
+    scopes: ["posts:read"],
+    description:
+      "List your moderated MisarPost public Showcase entries along with their domain verification status, DNS TXT / HTML meta instructions, and editorial attribution link status.",
+    annotations: { title: "List public showcase entries", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+    handler: (ctx) => apiFetch(ctx, "/growth/showcase", { method: "GET" }),
+  }),
+
+  defineTool({
+    name: "publish_showcase",
+    category: "growth",
+    scopes: ["posts:write"],
+    description:
+      "Create or update a moderated public Showcase profile on misarpost.com/showcase/[slug] for a public https:// domain and generate DNS TXT / HTML meta verification tokens.",
+    annotations: { title: "Publish domain showcase", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["url", "title", "summary"],
+      properties: {
+        url: { type: "string", description: "Public https:// URL for the showcased domain or landing page." },
+        title: { type: "string", minLength: 3, maxLength: 160, description: "Showcase entry title (3-160 characters)." },
+        tagline: { type: "string", maxLength: 220, description: "Optional short one-line summary (up to 220 characters)." },
+        summary: { type: "string", minLength: 40, maxLength: 15000, description: "Editorial overview markdown/text (at least 40 chars; >=150 words qualifies for verified editorial link attribution)." },
+        tags: { type: "array", items: { type: "string" }, description: "Up to 8 topic tags." },
+      },
+    },
+    handler: (ctx, args) => {
+      const body: Record<string, unknown> = {
+        url: requireString(args, "url"),
+        title: requireString(args, "title"),
+        summary: requireString(args, "summary"),
+      };
+      const tagline = arg(args, "tagline");
+      if (tagline !== undefined) body.tagline = tagline;
+      const tags = arg(args, "tags");
+      if (tags !== undefined) body.tags = tags;
+      return apiFetch(ctx, "/growth/showcase", { method: "POST", body: JSON.stringify(body) });
+    },
+  }),
+
+  defineTool({
+    name: "verify_showcase_domain",
+    category: "growth",
+    scopes: ["posts:write"],
+    description:
+      "Verify domain ownership for a public Showcase entry by checking DNS TXT (_misarpost.<domain> or apex) or <meta name=\"misarpost-verify\"> on the target https:// page.",
+    annotations: { title: "Verify showcase domain ownership", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["showcase_id"],
+      properties: {
+        showcase_id: { type: "string", description: "UUID of the showcase entry returned by publish_showcase or list_showcases." },
+      },
+    },
+    handler: (ctx, args) => {
+      const showcaseId = requireString(args, "showcase_id", "showcaseId");
+      return apiFetch(ctx, `/growth/showcase/${encodeURIComponent(showcaseId)}/verify`, { method: "POST" });
+    },
+  }),
+
+  defineTool({
+    name: "get_safe_rollout_plan",
+    category: "growth",
+    scopes: ["analytics:read"],
+    description:
+      "Build an anti-penalty 4-wave DR/SEO authority rollout roadmap across 5,000+ live free, no-backlink-required directories (Wave 0 instant indexing + Waves 1-3 paced by domain maturity), safe anchor ratios, and optional copy spam/stuffing checks.",
+    annotations: { title: "Build safe SEO rollout plan", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["url"],
+      properties: {
+        url: { type: "string", description: "Public https:// URL to build a safe authority rollout plan for." },
+        brand_name: { type: "string", description: "Optional brand or product name used for safe branded anchor ratios." },
+        domain_age: { type: "string", enum: ["new", "growing", "established"], description: "Domain maturity determining daily/weekly submission caps (default: growing)." },
+        keywords: { type: "array", items: { type: "string" }, description: "Up to 12 target keywords to match niche directories and check density." },
+        draft_text: { type: "string", description: "Optional draft submission copy to inspect for keyword stuffing, UTM dilution, or link-scheme phrasing." },
+        limit_per_wave: { type: "integer", minimum: 3, maximum: 30, description: "Directories returned per wave (3-30, default 12)." },
+      },
+    },
+    handler: (ctx, args) => {
+      const body: Record<string, unknown> = {
+        url: requireString(args, "url"),
+      };
+      const brandName = arg(args, "brand_name", "brandName");
+      if (brandName !== undefined) body.brandName = brandName;
+      const domainAge = arg(args, "domain_age", "domainAge");
+      if (domainAge !== undefined) body.domainAge = domainAge;
+      const keywords = arg(args, "keywords");
+      if (keywords !== undefined) body.keywords = keywords;
+      const draftText = arg(args, "draft_text", "draftText");
+      if (draftText !== undefined) body.draftText = draftText;
+      const limitPerWave = arg(args, "limit_per_wave", "limitPerWave");
+      if (limitPerWave !== undefined) body.limitPerWave = limitPerWave;
+      return apiFetch(ctx, "/growth/rollout-plan", { method: "POST", body: JSON.stringify(body) });
+    },
+  }),
 ];

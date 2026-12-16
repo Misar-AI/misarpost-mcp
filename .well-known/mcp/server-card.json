@@ -120,6 +120,22 @@
       "description": "Turn one URL and optional brief into a full SEO/DR campaign: pre-flight URL audit, an AEO/GEO long-form canonical companion article ready for Dev.to/Hashnode/Medium/WordPress, native social variants, top free directory recommendations, and optional directory profile sync. Consumes one AI text action."
     },
     {
+      "name": "list_showcases",
+      "description": "List your moderated MisarPost public Showcase entries along with their domain verification status, DNS TXT / HTML meta instructions, and editorial attribution link status."
+    },
+    {
+      "name": "publish_showcase",
+      "description": "Create or update a moderated public Showcase profile on misarpost.com/showcase/[slug] for a public https:// domain and generate DNS TXT / HTML meta verification tokens."
+    },
+    {
+      "name": "verify_showcase_domain",
+      "description": "Verify domain ownership for a public Showcase entry by checking DNS TXT (_misarpost.<domain> or apex) or <meta name=\"misarpost-verify\"> on the target https:// page."
+    },
+    {
+      "name": "get_safe_rollout_plan",
+      "description": "Build an anti-penalty 4-wave DR/SEO authority rollout roadmap across 5,000+ live free, no-backlink-required directories (Wave 0 instant indexing + Waves 1-3 paced by domain maturity), safe anchor ratios, and optional copy spam/stuffing checks."
+    },
+    {
       "name": "get_contentripple_usage",
       "description": "Show how many ContentRipple repurposes the user has run this month, their monthly limit (null means unlimited), and their plan tier. Check before a large repurposing run so it does not stop halfway."
     },

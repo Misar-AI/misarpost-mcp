@@ -483,6 +483,40 @@ const ROUTES: Record<string, Case> = {
     body: { url: "https://www.lelo.ink", targetKeywords: ["ebooks"], syncListingProfile: true },
     scope: "generate:write",
   },
+  list_showcases: {
+    args: {},
+    method: "GET",
+    path: "/growth/showcase",
+    scope: "posts:read",
+  },
+  publish_showcase: {
+    args: {
+      url: "https://www.lelo.ink",
+      title: "Lelo Ink Studio",
+      summary: "Focused book publishing studio for indie authors and teams.",
+    },
+    method: "POST",
+    path: "/growth/showcase",
+    body: {
+      url: "https://www.lelo.ink",
+      title: "Lelo Ink Studio",
+      summary: "Focused book publishing studio for indie authors and teams.",
+    },
+    scope: "posts:write",
+  },
+  verify_showcase_domain: {
+    args: { showcase_id: U },
+    method: "POST",
+    path: `/growth/showcase/${U}/verify`,
+    scope: "posts:write",
+  },
+  get_safe_rollout_plan: {
+    args: { url: "https://www.lelo.ink", domain_age: "new", keywords: ["ebooks"] },
+    method: "POST",
+    path: "/growth/rollout-plan",
+    body: { url: "https://www.lelo.ink", domainAge: "new", keywords: ["ebooks"] },
+    scope: "analytics:read",
+  },
 };
 
 describe("request map", () => {
