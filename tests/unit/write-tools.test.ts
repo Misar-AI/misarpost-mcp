@@ -511,10 +511,10 @@ const ROUTES: Record<string, Case> = {
     scope: "posts:write",
   },
   get_safe_rollout_plan: {
-    args: { url: "https://www.lelo.ink", domain_age: "new", keywords: ["ebooks"] },
+    args: { url: "https://www.lelo.ink", domain_age: "new", keywords: ["ebooks"], instant_only: true, min_dr: 50 },
     method: "POST",
     path: "/growth/rollout-plan",
-    body: { url: "https://www.lelo.ink", domainAge: "new", keywords: ["ebooks"] },
+    body: { url: "https://www.lelo.ink", domainAge: "new", keywords: ["ebooks"], instantOnly: true, minDr: 50 },
     scope: "analytics:read",
   },
 };

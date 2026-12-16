@@ -249,6 +249,8 @@ export const growthTools: ToolDefinition[] = [
         keywords: { type: "array", items: { type: "string" }, description: "Up to 12 target keywords to match niche directories and check density." },
         draft_text: { type: "string", description: "Optional draft submission copy to inspect for keyword stuffing, UTM dilution, or link-scheme phrasing." },
         limit_per_wave: { type: "integer", minimum: 3, maximum: 30, description: "Directories returned per wave (3-30, default 12)." },
+        instant_only: { type: "boolean", description: "Return only instant-postable platforms (MisarPost channels + instant self-serve sites) with no review queue." },
+        min_dr: { type: "integer", minimum: 0, maximum: 100, description: "Minimum Domain Rating (0-100) filter for recommended directories." },
       },
     },
     handler: (ctx, args) => {
@@ -265,6 +267,10 @@ export const growthTools: ToolDefinition[] = [
       if (draftText !== undefined) body.draftText = draftText;
       const limitPerWave = arg(args, "limit_per_wave", "limitPerWave");
       if (limitPerWave !== undefined) body.limitPerWave = limitPerWave;
+      const instantOnly = arg(args, "instant_only", "instantOnly");
+      if (instantOnly !== undefined) body.instantOnly = instantOnly;
+      const minDr = arg(args, "min_dr", "minDr");
+      if (minDr !== undefined) body.minDr = minDr;
       return apiFetch(ctx, "/growth/rollout-plan", { method: "POST", body: JSON.stringify(body) });
     },
   }),
