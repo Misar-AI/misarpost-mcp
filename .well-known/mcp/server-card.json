@@ -164,6 +164,18 @@
       "description": "Generate an image for a post from a text prompt, sized for the platform (16:9 for X, LinkedIn and YouTube, square for Instagram and Threads, 9:16 for TikTok), and store it in the user's media. Returns its URL to attach to a post. Uses one AI image action from the plan's quota. Nothing is posted."
     },
     {
+      "name": "generate_ink",
+      "description": "Draft books, ebook chapters, long-form articles, newsletters, threads, or editorial guides using Misar Ink (misar-ink*) with built-in content safety and continuity checks. Counts against the monthly AI text allowance."
+    },
+    {
+      "name": "generate_audio",
+      "description": "Generate songs, instrumental music tracks (misar-audio-music), or spoken voiceovers and podcast audio (misar-audio-speech) via Misar Audio, stored in the user's media bucket. Uses one AI media action from the plan's quota."
+    },
+    {
+      "name": "list_ai_models",
+      "description": "List Misar.AI models available across MisarPost (misar-video*, misar-image*, misar-ink*, misar-audio*, and general misar-* models), or route a task prompt to the recommended model family. Read-only and free."
+    },
+    {
       "name": "get_trends",
       "description": "Get the latest trending hashtags and content hooks for the user's TrendPulse niches, each with a snapshot id. Returns cached results under two hours old, or refreshes them live from the trend sources."
     },

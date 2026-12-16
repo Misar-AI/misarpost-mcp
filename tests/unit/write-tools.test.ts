@@ -441,6 +441,26 @@ const ROUTES: Record<string, Case> = {
     body: { prompt: "A lighthouse at dawn", platform: "instagram" },
     scope: "generate:write",
   },
+  generate_ink: {
+    args: { prompt: "Write chapter 1 on calm software", format: "ebook_chapter", model: "misar-ink-pro", word_count: 1500 },
+    method: "POST",
+    path: "/generate/ink",
+    body: { prompt: "Write chapter 1 on calm software", format: "ebook_chapter", model: "misar-ink-pro", wordCount: 1500 },
+    scope: "generate:write",
+  },
+  generate_audio: {
+    args: { prompt: "Upbeat ambient synth intro", model: "misar-audio-music", duration_seconds: 30 },
+    method: "POST",
+    path: "/generate/audio",
+    body: { prompt: "Upbeat ambient synth intro", model: "misar-audio-music", durationSeconds: 30 },
+    scope: "generate:write",
+  },
+  list_ai_models: {
+    args: { family: "ink", task: "Write an ebook chapter" },
+    method: "GET",
+    path: "/generate/models?family=ink&task=Write+an+ebook+chapter",
+    scope: "posts:read",
+  },
   get_next_growth_opportunity: { args: {}, method: "GET", path: "/growth/next-opportunity", scope: "analytics:read" },
 };
 

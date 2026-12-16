@@ -6,7 +6,7 @@
 [![smithery](https://img.shields.io/badge/smithery-misar%2Fmisarpost--mcp-blue)](https://smithery.ai/server/misar/misarpost-mcp)
 [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
-**85 tools · 8 prompts · 6 resources · 8 agent skills**
+**88 tools · 8 prompts · 6 resources · 8 agent skills**
 
 Works with Claude (Desktop, Code, and web), Cursor, VS Code, Windsurf, Cline,
 Zed, Gemini CLI, ChatGPT, and any other MCP-compatible client — over stdio or
@@ -111,6 +111,9 @@ Self-hosted instances: set `MISARPOST_BASE_URL`.
 | `research_hashtags` | Build a tiered hashtag strategy for a keyword across platforms — broad, mid and niche tags plus each platform's algorithm signals. |
 | `get_optimization_insights` | Analyse the last 30 days of post metrics with AI and return the best time of day, best tone, top hashtags, prompt suggestions and per-platform insights. |
 | `generate_image` | Generate an image for a post from a text prompt, sized for the platform (16:9 for X, LinkedIn and YouTube, square for Instagram and Threads, 9:16 for TikTok), and store it in the user's media. |
+| `generate_ink` | Draft books, ebook chapters, long-form articles, newsletters, threads, or editorial guides using Misar Ink (misar-ink*) with built-in content safety and continuity checks. |
+| `generate_audio` | Generate songs, instrumental music tracks (misar-audio-music), or spoken voiceovers and podcast audio (misar-audio-speech) via Misar Audio, stored in the user's media bucket. |
+| `list_ai_models` | List Misar.AI models available across MisarPost (misar-video*, misar-image*, misar-ink*, misar-audio*, and general misar-* models), or route a task prompt to the recommended model family. |
 | `get_trends` | Get the latest trending hashtags and content hooks for the user's TrendPulse niches, each with a snapshot id. |
 | `queue_trend_drafts` | Turn 1–3 trend snapshots (from get_trends) into draft posts — one per snapshot for each platform the user has connected — saved to the draft queue (list_drafts). |
 | `schedule_trend_posts` | Publish posts about 1–3 trend snapshots to the given connected accounts, scheduled five minutes from now — one post per content hook per account, written from the trend's hooks. |

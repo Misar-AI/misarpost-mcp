@@ -2,7 +2,7 @@
 
 Plan, generate, schedule and repurpose posts across every connected channel, and track what performs — from any AI assistant.
 
-85 tools · 8 prompts ·
+88 tools · 8 prompts ·
 6 resources · 3 agents
 
 **Authentication is required for every tool.** Create a key at

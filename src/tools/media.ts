@@ -16,7 +16,7 @@ import { arg, defineTool, requireString, type ToolDefinition } from "../lib/type
  */
 const PROVIDER = {
   type: "string",
-  description: "Video provider (default heygen, currently the only one).",
+  description: "Video provider or Misar Video model (default misar-video; options: misar-video, misar-video-fast, misar-video-pro, heygen).",
 } as const;
 
 export const mediaTools: ToolDefinition[] = [
