@@ -3,7 +3,7 @@ name: repurposer
 description: Turns one piece of content into channel-native variants and previews each before scheduling.
 product: MisarPost
 mcp_server: @misarpost/mcp
-tools: 95
+tools: 94
 ---
 
 # repurposer

@@ -510,13 +510,6 @@ const ROUTES: Record<string, Case> = {
     path: `/growth/showcase/${U}/verify`,
     scope: "posts:write",
   },
-  get_safe_rollout_plan: {
-    args: { url: "https://www.lelo.ink", domain_age: "new", keywords: ["ebooks"] },
-    method: "POST",
-    path: "/growth/rollout-plan",
-    body: { url: "https://www.lelo.ink", domainAge: "new", keywords: ["ebooks"] },
-    scope: "analytics:read",
-  },
 };
 
 describe("request map", () => {

@@ -7,7 +7,7 @@
 name: MisarPost MCP Server
 description: >
   Plan, generate, schedule and repurpose posts across every connected channel, and track what performs — from any AI assistant.
-  95 tools, 8 prompts, 6 resources.
+  94 tools, 8 prompts, 6 resources.
 homepage: https://www.misarpost.com
 license: MIT
 tags:
@@ -107,8 +107,6 @@ tools:
     description: "Create or update a moderated public Showcase profile on misarpost.com/showcase/[slug] for a public https:// domain and generate DNS TXT / HTML meta verification tokens."
   - name: verify_showcase_domain
     description: "Verify domain ownership for a public Showcase entry by checking DNS TXT (_misarpost.<domain> or apex) or <meta name=\"misarpost-verify\"> on the target https:// page."
-  - name: get_safe_rollout_plan
-    description: "Build an anti-penalty 4-wave DR/SEO authority rollout roadmap across 5,000+ live free, no-backlink-required directories (Wave 0 instant indexing + Waves 1-3 paced by domain maturity), safe anchor ratios, and optional copy spam/stuffing checks."
   - name: get_contentripple_usage
     description: "Show how many ContentRipple repurposes the user has run this month, their monthly limit (null means unlimited), and their plan tier. Check before a large repurposing run so it does not stop halfway."
   - name: repurpose_content
