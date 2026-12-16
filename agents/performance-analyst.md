@@ -3,7 +3,7 @@ name: performance-analyst
 description: Reports what performed and recommends the next highest-impact change.
 product: MisarPost
 mcp_server: @misarpost/mcp
-tools: 88
+tools: 91
 ---
 
 # performance-analyst

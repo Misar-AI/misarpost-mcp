@@ -1,16 +1,17 @@
 import { apiFetch, buildQuery } from "../lib/api-client.js";
-import { defineTool, type ToolDefinition } from "../lib/types.js";
+import { arg, defineTool, requireString, type ToolDefinition } from "../lib/types.js";
 
 /**
- * Growth Hub (Empire plan).
+ * Growth Hub (Empire plan) + Domain Boost SEO/Backlink engine.
  *
  * Routes (MisarPost, `withAuth({ scope })`):
- *   GET /growth/overview       → src/app/api/growth/overview/route.ts
- *   GET /growth/opportunities  → src/app/api/growth/opportunities/route.ts
- *   GET /growth/playbooks      → src/app/api/growth/playbooks/route.ts
- *   GET /growth/next-opportunity → src/app/api/growth/next-opportunity/route.ts
- *
- * Each gates on the Empire tier and returns 403 with an upgrade message below it.
+ *   GET  /growth/overview         → src/app/api/growth/overview/route.ts
+ *   GET  /growth/opportunities    → src/app/api/growth/opportunities/route.ts
+ *   GET  /growth/playbooks        → src/app/api/growth/playbooks/route.ts
+ *   GET  /growth/next-opportunity → src/app/api/growth/next-opportunity/route.ts
+ *   POST /growth/url-audit        → src/app/api/growth/url-audit/route.ts
+ *   POST /growth/verify-backlinks → src/app/api/growth/verify-backlinks/route.ts
+ *   POST /growth/domain-boost     → src/app/api/growth/domain-boost/route.ts
  */
 const EMPIRE_NOTE = " Requires the Empire plan; on other plans it returns an upgrade message.";
 
@@ -83,5 +84,85 @@ export const growthTools: ToolDefinition[] = [
     annotations: { title: "Get next growth opportunity", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {} },
     handler: (ctx) => apiFetch(ctx, "/growth/next-opportunity"),
+  }),
+
+  defineTool({
+    name: "audit_url_seo",
+    category: "growth",
+    scopes: ["analytics:read"],
+    description:
+      "Run an on-page technical SEO & AEO pre-flight audit on a target https:// URL (title, meta description, self-canonical, robots indexability, OpenGraph, JSON-LD) and return top matching free referring-domain directories. Read-only and does not spend AI quota.",
+    annotations: { title: "Audit URL SEO readiness", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["url"],
+      properties: {
+        url: { type: "string", description: "Public https:// URL to audit (e.g. https://www.lelo.ink)." },
+        keywords: { type: "array", items: { type: "string" }, description: "Optional keywords to rank matching directories." },
+        include_directories: { type: "boolean", description: "Include recommended referring-domain directories (default true)." },
+      },
+    },
+    handler: (ctx, args) => {
+      const body: Record<string, unknown> = { url: requireString(args, "url") };
+      const keywords = arg(args, "keywords");
+      if (keywords !== undefined) body.keywords = keywords;
+      const includeDirectories = arg(args, "include_directories", "includeDirectories");
+      if (includeDirectories !== undefined) body.includeDirectories = includeDirectories;
+      return apiFetch(ctx, "/growth/url-audit", { method: "POST", body: JSON.stringify(body) });
+    },
+  }),
+
+  defineTool({
+    name: "verify_backlinks",
+    category: "growth",
+    scopes: ["analytics:read"],
+    description:
+      "Verify live syndicated posts and directory listings for outbound links (dofollow vs nofollow/ugc), anchor text, and canonical alignment pointing to a target domain. Leave source_urls empty to auto-scan recent published posts and listing submissions.",
+    annotations: { title: "Verify live backlinks & canonicals", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["target_domain"],
+      properties: {
+        target_domain: { type: "string", description: "Target domain or URL to verify backlinks for (e.g. lelo.ink)." },
+        source_urls: { type: "array", items: { type: "string" }, description: "Up to 10 public https:// URLs to inspect directly." },
+      },
+    },
+    handler: (ctx, args) => {
+      const body: Record<string, unknown> = {
+        targetDomain: requireString(args, "target_domain", "targetDomain"),
+      };
+      const sourceUrls = arg(args, "source_urls", "sourceUrls");
+      if (sourceUrls !== undefined) body.sourceUrls = sourceUrls;
+      return apiFetch(ctx, "/growth/verify-backlinks", { method: "POST", body: JSON.stringify(body) });
+    },
+  }),
+
+  defineTool({
+    name: "generate_domain_boost",
+    category: "growth",
+    scopes: ["generate:write"],
+    description:
+      "Turn one URL and optional brief into a full SEO/DR campaign: pre-flight URL audit, an AEO/GEO long-form canonical companion article ready for Dev.to/Hashnode/Medium/WordPress, native social variants, top free directory recommendations, and optional directory profile sync. Consumes one AI text action.",
+    annotations: { title: "Generate domain boost campaign", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["url"],
+      properties: {
+        url: { type: "string", description: "Public https:// URL to promote (e.g. https://www.lelo.ink)." },
+        brief: { type: "string", maxLength: 4000, description: "Optional campaign angle or product positioning notes." },
+        target_keywords: { type: "array", items: { type: "string" }, description: "Target keywords for SEO metadata and directory ranking." },
+        sync_listing_profile: { type: "boolean", description: "Also sync extracted facts to listing_profiles for directory kits (default false)." },
+      },
+    },
+    handler: (ctx, args) => {
+      const body: Record<string, unknown> = { url: requireString(args, "url") };
+      const brief = arg(args, "brief");
+      if (brief !== undefined) body.brief = brief;
+      const targetKeywords = arg(args, "target_keywords", "targetKeywords");
+      if (targetKeywords !== undefined) body.targetKeywords = targetKeywords;
+      const syncListingProfile = arg(args, "sync_listing_profile", "syncListingProfile");
+      if (syncListingProfile !== undefined) body.syncListingProfile = syncListingProfile;
+      return apiFetch(ctx, "/growth/domain-boost", { method: "POST", body: JSON.stringify(body) });
+    },
   }),
 ];

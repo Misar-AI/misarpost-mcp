@@ -3,7 +3,7 @@ name: content-planner
 description: Plans a content calendar from trends, past performance and what is already scheduled.
 product: MisarPost
 mcp_server: @misarpost/mcp
-tools: 88
+tools: 91
 ---
 
 # content-planner
