@@ -109,6 +109,11 @@ export const mediaTools: ToolDefinition[] = [
           description: "Video shape.",
         },
         captions: { type: "boolean", description: "Burn in captions (default true)." },
+        image_url: {
+          type: "string",
+          description:
+            "Optional source image URL (https://, /sb/storage/..., or base64 data URI) for Image-to-Video synthesis (misar-video* providers only).",
+        },
         provider: PROVIDER,
       },
     },
@@ -122,6 +127,7 @@ export const mediaTools: ToolDefinition[] = [
           voiceId: arg(args, "voice_id", "voiceId"),
           aspectRatio: arg(args, "aspect_ratio", "aspectRatio"),
           captions: args.captions,
+          imageUrl: arg(args, "image_url", "imageUrl"),
         }),
       }),
   }),
