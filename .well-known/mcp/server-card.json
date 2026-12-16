@@ -108,6 +108,30 @@
       "description": "Get the single best next content opportunity for the user's connected platforms and niches — a compact version of list_growth_opportunities. Returns `{ opportunity: null }` rather than an invented one when there is no real signal. Requires the Empire plan; on other plans it returns an upgrade message."
     },
     {
+      "name": "audit_url_seo",
+      "description": "Run an on-page technical SEO & AEO pre-flight audit on a target https:// URL (title, meta description, self-canonical, robots indexability, OpenGraph, JSON-LD) and return top matching free referring-domain directories. Read-only and does not spend AI quota."
+    },
+    {
+      "name": "verify_backlinks",
+      "description": "Verify live syndicated posts and directory listings for outbound links (dofollow vs nofollow/ugc), anchor text, and canonical alignment pointing to a target domain. Leave source_urls empty to auto-scan recent published posts and listing submissions."
+    },
+    {
+      "name": "generate_domain_boost",
+      "description": "Turn one URL and optional brief into a full SEO/DR campaign: pre-flight URL audit, an AEO/GEO long-form canonical companion article ready for Dev.to/Hashnode/Medium/WordPress, native social variants, top free directory recommendations, and optional directory profile sync. Consumes one AI text action."
+    },
+    {
+      "name": "list_showcases",
+      "description": "List your moderated MisarPost public Showcase entries along with their domain verification status, DNS TXT / HTML meta instructions, and editorial attribution link status."
+    },
+    {
+      "name": "publish_showcase",
+      "description": "Create or update a moderated public Showcase profile on misarpost.com/showcase/[slug] for a public https:// domain and generate DNS TXT / HTML meta verification tokens."
+    },
+    {
+      "name": "verify_showcase_domain",
+      "description": "Verify domain ownership for a public Showcase entry by checking DNS TXT (_misarpost.<domain> or apex) or <meta name=\"misarpost-verify\"> on the target https:// page."
+    },
+    {
       "name": "get_contentripple_usage",
       "description": "Show how many ContentRipple repurposes the user has run this month, their monthly limit (null means unlimited), and their plan tier. Check before a large repurposing run so it does not stop halfway."
     },

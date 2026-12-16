@@ -462,6 +462,54 @@ const ROUTES: Record<string, Case> = {
     scope: "posts:read",
   },
   get_next_growth_opportunity: { args: {}, method: "GET", path: "/growth/next-opportunity", scope: "analytics:read" },
+  audit_url_seo: {
+    args: { url: "https://www.lelo.ink", keywords: ["publishing"], include_directories: true },
+    method: "POST",
+    path: "/growth/url-audit",
+    body: { url: "https://www.lelo.ink", keywords: ["publishing"], includeDirectories: true },
+    scope: "analytics:read",
+  },
+  verify_backlinks: {
+    args: { target_domain: "lelo.ink", source_urls: ["https://dev.to/misar/lelo"] },
+    method: "POST",
+    path: "/growth/verify-backlinks",
+    body: { targetDomain: "lelo.ink", sourceUrls: ["https://dev.to/misar/lelo"] },
+    scope: "analytics:read",
+  },
+  generate_domain_boost: {
+    args: { url: "https://www.lelo.ink", target_keywords: ["ebooks"], sync_listing_profile: true },
+    method: "POST",
+    path: "/growth/domain-boost",
+    body: { url: "https://www.lelo.ink", targetKeywords: ["ebooks"], syncListingProfile: true },
+    scope: "generate:write",
+  },
+  list_showcases: {
+    args: {},
+    method: "GET",
+    path: "/growth/showcase",
+    scope: "posts:read",
+  },
+  publish_showcase: {
+    args: {
+      url: "https://www.lelo.ink",
+      title: "Lelo Ink Studio",
+      summary: "Focused book publishing studio for indie authors and teams.",
+    },
+    method: "POST",
+    path: "/growth/showcase",
+    body: {
+      url: "https://www.lelo.ink",
+      title: "Lelo Ink Studio",
+      summary: "Focused book publishing studio for indie authors and teams.",
+    },
+    scope: "posts:write",
+  },
+  verify_showcase_domain: {
+    args: { showcase_id: U },
+    method: "POST",
+    path: `/growth/showcase/${U}/verify`,
+    scope: "posts:write",
+  },
 };
 
 describe("request map", () => {
