@@ -6,7 +6,7 @@
 [![smithery](https://img.shields.io/badge/smithery-misar%2Fmisarpost--mcp-blue)](https://smithery.ai/server/misar/misarpost-mcp)
 [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
-**94 tools · 8 prompts · 6 resources · 8 agent skills**
+**95 tools · 8 prompts · 6 resources · 8 agent skills**
 
 Works with Claude (Desktop, Code, and web), Cursor, VS Code, Windsurf, Cline,
 Zed, Gemini CLI, ChatGPT, and any other MCP-compatible client — over stdio or
@@ -103,6 +103,7 @@ Self-hosted instances: set `MISARPOST_BASE_URL`.
 | `list_showcases` | List your moderated MisarPost public Showcase entries along with their domain verification status, DNS TXT / HTML meta instructions, and editorial attribution link status.. |
 | `publish_showcase` | Create or update a moderated public Showcase profile on misarpost.com/showcase/[slug] for a public https:// domain and generate DNS TXT / HTML meta verification tokens.. |
 | `verify_showcase_domain` | Verify domain ownership for a public Showcase entry by checking DNS TXT (_misarpost.<domain> or apex) or <meta name="misarpost-verify"> on the target https:// page.. |
+| `get_safe_rollout_plan` | Build an anti-penalty 4-wave DR/SEO authority rollout roadmap across 5,000+ live free, no-backlink-required directories (Wave 0 instant indexing + Waves 1-3 paced by domain maturity), safe anchor ratios, and optional copy spam/stuffing checks.. |
 | `get_contentripple_usage` | Show how many ContentRipple repurposes the user has run this month, their monthly limit (null means unlimited), and their plan tier. |
 | `repurpose_content` | Turn one source — a URL, pasted text or markdown, or an RSS item — into channel-native variants such as an X thread, LinkedIn post or carousel, Instagram caption or reel script, newsletter, or YouTube description. |
 | `update_content_variant` | Edit a saved ContentRipple variant's text (which marks it edited) and/or set its status. |
