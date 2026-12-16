@@ -6,7 +6,7 @@
 [![smithery](https://img.shields.io/badge/smithery-misar%2Fmisarpost--mcp-blue)](https://smithery.ai/server/misar/misarpost-mcp)
 [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
-**91 tools · 8 prompts · 6 resources · 8 agent skills**
+**88 tools · 8 prompts · 6 resources · 8 agent skills**
 
 Works with Claude (Desktop, Code, and web), Cursor, VS Code, Windsurf, Cline,
 Zed, Gemini CLI, ChatGPT, and any other MCP-compatible client — over stdio or
@@ -97,9 +97,6 @@ Self-hosted instances: set `MISARPOST_BASE_URL`.
 | `list_growth_opportunities` | List rising trends worth posting about now, limited to the user's niches and to platforms they have connected, each with the hashtag, its growth, and a posting suggestion. |
 | `list_growth_playbooks` | Get per-platform growth playbooks for the user's connected platforms — cadence, format, timing and anti-spam guidance compiled from each platform's official creator documentation, with source links. |
 | `get_next_growth_opportunity` | Get the single best next content opportunity for the user's connected platforms and niches — a compact version of list_growth_opportunities. |
-| `audit_url_seo` | Run an on-page technical SEO & AEO pre-flight audit on a target https:// URL (title, meta description, self-canonical, robots indexability, OpenGraph, JSON-LD) and return top matching free referring-domain directories. |
-| `verify_backlinks` | Verify live syndicated posts and directory listings for outbound links (dofollow vs nofollow/ugc), anchor text, and canonical alignment pointing to a target domain. |
-| `generate_domain_boost` | Turn one URL and optional brief into a full SEO/DR campaign: pre-flight URL audit, an AEO/GEO long-form canonical companion article ready for Dev.to/Hashnode/Medium/WordPress, native social variants, top free directory recommendations, and optional directory profile sync. |
 | `get_contentripple_usage` | Show how many ContentRipple repurposes the user has run this month, their monthly limit (null means unlimited), and their plan tier. |
 | `repurpose_content` | Turn one source — a URL, pasted text or markdown, or an RSS item — into channel-native variants such as an X thread, LinkedIn post or carousel, Instagram caption or reel script, newsletter, or YouTube description. |
 | `update_content_variant` | Edit a saved ContentRipple variant's text (which marks it edited) and/or set its status. |
